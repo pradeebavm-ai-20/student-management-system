@@ -171,8 +171,10 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
 from app.dependencies import get_db
-from app.models.model import Student
+from app.models.model import Student , User
 from app.schemas.schema import StudentCreate, StudentUpdate, StudentResponse
+from app.schemas.user_schema import UserCreate, UserResponse
+from app.security.security import hash_password
 
 
 app = FastAPI(title="Student Management System")
@@ -280,3 +282,47 @@ def delete_student(student_id: int, db: Session = Depends(get_db)):
     db.commit()
 
     return {"message": "Student deleted successfully"}
+
+
+# USER REGISTRATION
+@app.post(
+    "/auth/register",
+    response_model=UserResponse,
+    status_code=201
+)
+def register_user(
+    user_data: UserCreate,
+    db: Session = Depends(get_db)
+):
+    existing_user = db.query(User).filter(
+        User.email == user_data.email
+    ).first()
+
+    if existing_user:
+        raise HTTPException(
+            status_code=409,
+            detail="Email already registered"
+        )
+
+    hashed_password = hash_password(user_data.password)
+
+    new_user = User(
+        name=user_data.name,
+        email=user_data.email,
+        hashed_password=hashed_password
+    )
+
+    db.add(new_user)
+
+    try:
+        db.commit()
+        db.refresh(new_user)
+
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Email already registered"
+        )
+
+    return new_user
