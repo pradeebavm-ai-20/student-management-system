@@ -176,6 +176,25 @@ from app.schemas.schema import StudentCreate, StudentUpdate, StudentResponse
 from app.schemas.user_schema import UserCreate, UserResponse
 from app.security.security import hash_password
 
+import logging
+
+from datetime import datetime, timedelta, timezone
+
+from app.schemas.user_schema import (
+    UserCreate,
+    UserResponse,
+    ForgotPasswordRequest,
+    ResetPasswordRequest
+)
+
+from app.security.security import (
+    hash_password,
+    generate_reset_token,
+    hash_reset_token,
+    send_password_reset_email
+)
+
+logger = logging.getLogger(__name__)
 
 app = FastAPI(title="Student Management System")
 
@@ -326,3 +345,108 @@ def register_user(
         )
 
     return new_user
+
+@app.post("/auth/forgot-password")
+def forgot_password(
+    request: ForgotPasswordRequest,
+    db: Session = Depends(get_db)
+):
+
+    # Find user using email
+    user = db.query(User).filter(
+        User.email == request.email
+    ).first()
+
+    # Generic response prevents account enumeration
+    if not user:
+        return {
+            "message": "If an account exists with this email, "
+                       "password reset instructions will be sent."
+        }
+
+    # Generate secure token
+    reset_token = generate_reset_token()
+
+    # Store only token hash
+    user.password_reset_token_hash = hash_reset_token(reset_token)
+
+    # Set token expiry to 15 minutes
+    user.password_reset_expires_at = (
+        datetime.now(timezone.utc) + timedelta(minutes=15)
+    )
+
+    user.password_reset_used = False
+
+    db.commit()
+
+    # Send email
+    try:
+        send_password_reset_email(user.email, reset_token)
+
+    except Exception:
+        logger.exception("Failed to send password reset email")
+
+        # Do not expose SMTP details or account existence
+        return {
+            "message": "If an account exists with this email, "
+                       "password reset instructions will be sent."
+        }
+
+    return {
+        "message": "If an account exists with this email, "
+                   "password reset instructions will be sent."
+    }
+
+@app.post("/auth/reset-password")
+def reset_password(
+    request: ResetPasswordRequest,
+    db: Session = Depends(get_db)
+):
+
+    # Hash the submitted token
+    token_hash = hash_reset_token(request.token)
+
+    # Find user using token hash
+    user = db.query(User).filter(
+        User.password_reset_token_hash == token_hash
+    ).first()
+
+    # Check token validity
+    if not user:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid or expired reset token"
+        )
+
+    # Check whether token was already used
+    if user.password_reset_used:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid or expired reset token"
+        )
+
+    # Check token expiry
+    if (
+        user.password_reset_expires_at is None
+        or user.password_reset_expires_at <= datetime.now(timezone.utc)
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid or expired reset token"
+        )
+
+    # Hash the new password
+    user.hashed_password = hash_password(request.new_password)
+
+    # Invalidate the reset token
+    user.password_reset_used = True
+    user.password_reset_token_hash = None
+    user.password_reset_expires_at = None
+
+    db.commit()
+
+    return {
+        "message": "Password reset successful"
+    }
+
+
