@@ -165,7 +165,7 @@ def search_student(name: str):
         "search_result": result
     }'''
 
-
+'''   2 nd version of main.py
 from fastapi import FastAPI, Depends, HTTPException
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
@@ -193,6 +193,14 @@ from app.security.security import (
     hash_reset_token,
     send_password_reset_email
 )
+
+from fastapi import Depends, HTTPException, status
+from sqlalchemy.orm import Session
+
+from app.dependencies import get_db
+from app.models.model import User
+from app.schemas.user_schema import UserLogin
+from app.security.security import verify_password, create_access_token
 
 logger = logging.getLogger(__name__)
 
@@ -449,4 +457,251 @@ def reset_password(
         "message": "Password reset successful"
     }
 
+@app.post("/auth/login")
+def login(
+    user_data: UserLogin,
+    db: Session = Depends(get_db)
+):
 
+    user = db.query(User).filter(
+        User.email == user_data.email
+    ).first()
+
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password"
+        )
+
+    if not verify_password(
+        user_data.password,
+        user.hashed_password
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password"
+        )
+
+    access_token = create_access_token(
+        data={"sub": str(user.id)}
+    )
+
+    return {
+        "access_token": access_token,
+        "token_type": "bearer"
+    }
+
+'''
+
+from datetime import datetime, timedelta, timezone
+
+from fastapi import FastAPI, Depends, HTTPException, status
+from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
+
+from app.dependencies import get_db
+from app.models.model import User
+
+from app.schemas.user_schema import (
+    UserCreate,
+    UserResponse,
+    UserLogin,
+    ForgotPasswordRequest,
+    ResetPasswordRequest
+)
+
+from app.security.security import (
+    hash_password,
+    verify_password,
+    create_access_token,
+    generate_reset_token,
+    hash_reset_token,
+    send_password_reset_email
+)
+
+from app.routers.student import student_router
+
+
+app = FastAPI(title="Student Management System")
+
+
+# Include Student Router
+app.include_router(student_router)
+
+
+# -------------------------------
+# USER REGISTRATION
+# -------------------------------
+
+@app.post(
+    "/auth/register",
+    response_model=UserResponse,
+    status_code=status.HTTP_201_CREATED
+)
+def register_user(
+    user: UserCreate,
+    db: Session = Depends(get_db)
+):
+
+    hashed_password = hash_password(user.password)
+
+    new_user = User(
+        name=user.name,
+        email=user.email,
+        hashed_password=hashed_password,
+        role="student"
+    )
+
+    db.add(new_user)
+
+    try:
+        db.commit()
+        db.refresh(new_user)
+
+    except IntegrityError:
+        db.rollback()
+
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Email already registered"
+        )
+
+    return new_user
+
+
+# -------------------------------
+# USER LOGIN
+# -------------------------------
+
+@app.post("/auth/login")
+def login_user(
+    user: UserLogin,
+    db: Session = Depends(get_db)
+):
+
+    db_user = db.query(User).filter(
+        User.email == user.email
+    ).first()
+
+    if db_user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password"
+        )
+
+    if not verify_password(
+        user.password,
+        db_user.hashed_password
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password"
+        )
+
+    access_token = create_access_token(
+        data={"sub": str(db_user.id)}
+    )
+
+    return {
+        "access_token": access_token,
+        "token_type": "bearer"
+    }
+
+
+# -------------------------------
+# FORGOT PASSWORD
+# -------------------------------
+
+@app.post("/auth/forgot-password")
+def forgot_password(
+    request: ForgotPasswordRequest,
+    db: Session = Depends(get_db)
+):
+
+    user = db.query(User).filter(
+        User.email == request.email
+    ).first()
+
+    # Generic response prevents account enumeration
+    if user is None:
+        return {
+            "message": "If the account exists, a reset link has been sent."
+        }
+
+    reset_token = generate_reset_token()
+
+    user.password_reset_token_hash = hash_reset_token(reset_token)
+
+    user.password_reset_expires_at = (
+        datetime.now(timezone.utc) + timedelta(minutes=15)
+    )
+
+    user.password_reset_used = False
+
+    db.commit()
+
+    send_password_reset_email(user.email, reset_token)
+
+    return {
+        "message": "If the account exists, a reset link has been sent."
+    }
+
+
+# -------------------------------
+# RESET PASSWORD
+# -------------------------------
+
+@app.post("/auth/reset-password")
+def reset_password(
+    request: ResetPasswordRequest,
+    db: Session = Depends(get_db)
+):
+
+    token_hash = hash_reset_token(request.token)
+
+    user = db.query(User).filter(
+        User.password_reset_token_hash == token_hash
+    ).first()
+
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid reset token"
+        )
+
+    if user.password_reset_used:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Reset token already used"
+        )
+
+    if user.password_reset_expires_at is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid reset token"
+        )
+
+    expiry = user.password_reset_expires_at
+
+    # Handle a naive datetime if the database returns one
+    if expiry.tzinfo is None:
+        expiry = expiry.replace(tzinfo=timezone.utc)
+
+    if expiry < datetime.now(timezone.utc):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Reset token expired"
+        )
+
+    user.hashed_password = hash_password(request.new_password)
+
+    # Invalidate the token after successful use
+    user.password_reset_used = True
+    user.password_reset_token_hash = None
+    user.password_reset_expires_at = None
+
+    db.commit()
+
+    return {
+        "message": "Password reset successful"
+    }

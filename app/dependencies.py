@@ -11,7 +11,8 @@ def get_db():
         db.close()
 
 from fastapi import Depends, HTTPException, status
-from fastapi.security import OAuth2PasswordBearer
+#from fastapi.security import OAuth2PasswordBearer#
+from fastapi.security import HTTPBearer
 from sqlalchemy.orm import Session
 
 from app.dependencies import get_db
@@ -19,15 +20,18 @@ from app.models.model import User
 from app.security.security import verify_access_token
 
 
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
+#oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")#
+
+oauth2_scheme = HTTPBearer()
 
 
 def get_current_user(
-    token: str = Depends(oauth2_scheme),
+    #token: str = Depends(oauth2_scheme)#
+    credentials = Depends(oauth2_scheme),
     db: Session = Depends(get_db)
 ):
 
-    payload = verify_access_token(token)
+    payload = verify_access_token(credentials.credentials)
 
     if payload is None:
         raise HTTPException(
